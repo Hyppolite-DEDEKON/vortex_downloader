@@ -28,8 +28,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _warmResolveCache();
+      if (!mounted) return;
+      _applyClipboardToUrlField();
+      _warmResolveCache(immediate: true);
     });
+  }
+
+  /// Affiche le lien détecté dans le champ (y compris si la lecture a eu lieu avant l’accueil).
+  void _applyClipboardToUrlField({ClipboardDetectionState? fromState}) {
+    final ClipboardDetectionState det =
+        fromState ?? ref.read(clipboardDetectionProvider);
+    if (det.manualLock) return;
+    final url = det.url?.trim();
+    if (url == null || url.isEmpty) return;
+    if (_urlCtrl.text.trim() == url) return;
+    _urlCtrl.value = TextEditingValue(
+      text: url,
+      selection: TextSelection.collapsed(offset: url.length),
+    );
+    if (mounted) setState(() {});
   }
 
   @override
@@ -38,13 +55,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     super.dispose();
   }
 
-  void _warmResolveCache([String? url]) {
+  void _warmResolveCache({String? url, bool immediate = false}) {
     final u = url ?? _displayedUrl;
     if (u.isEmpty) {
       ref.read(linkPrefetchProvider.notifier).invalidate();
       return;
     }
-    ref.read(linkPrefetchProvider.notifier).schedule(u);
+    final prefetch = ref.read(linkPrefetchProvider.notifier);
+    if (immediate) {
+      prefetch.scheduleNow(u);
+    } else {
+      prefetch.schedule(u);
+    }
   }
 
   String? get _effectiveUrl {
@@ -189,7 +211,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (replace == true) {
       _urlCtrl.text = newUrl;
       notifier.acceptPendingReplacement();
-      _warmResolveCache(newUrl);
+      _warmResolveCache(url: newUrl, immediate: true);
     } else {
       notifier.declinePendingReplacement();
     }
@@ -206,19 +228,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         });
         return;
       }
-      if (!next.manualLock &&
-          next.url != null &&
-          _urlCtrl.text.trim().isEmpty) {
-        _urlCtrl.text = next.url!;
-        _warmResolveCache(next.url);
+      if (next.url != null && next.url != previous?.url) {
+        _warmResolveCache(url: next.url, immediate: true);
+      }
+      if (next.phase == DetectionPhase.detected && next.url != null) {
+        _applyClipboardToUrlField(fromState: next);
       }
     });
 
     final detection = ref.watch(clipboardDetectionProvider);
+    ref.watch(linkPrefetchProvider);
+    if (detection.phase == DetectionPhase.detected &&
+        detection.url != null &&
+        !detection.manualLock &&
+        _urlCtrl.text.trim() != detection.url!.trim()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyClipboardToUrlField(fromState: detection);
+      });
+    }
     final activeCount = ref.watch(activeDownloadCountProvider);
     final theme = Theme.of(context);
-    final hasValidLink =
-        UrlSecurity.parseAndValidate(_effectiveUrl ?? '') != null;
+    final effective = _effectiveUrl;
+    final hasValidLink = UrlSecurity.parseAndValidate(effective ?? '') != null;
+    final prefetching = ref.read(linkPrefetchProvider.notifier).isResolvingUrl(
+          effective,
+        );
+    final heroBusy = _busy || prefetching;
 
     return Scaffold(
       body: SafeArea(
@@ -251,7 +286,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   Expanded(
                     child: Center(
                       child: _HeroDownloadButton(
-                        busy: _busy,
+                        showProgress: heroBusy,
+                        tapEnabled: !_busy && hasValidLink,
+                        prefetching: prefetching && !_busy,
                         hasLink: hasValidLink,
                         onPressed: _onHeroTap,
                       ),
@@ -266,7 +303,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ref
                             .read(clipboardDetectionProvider.notifier)
                             .setManualUrl(v.trim());
-                        _warmResolveCache(v.trim());
+                        _warmResolveCache(url: v.trim());
                       } else {
                         ref
                             .read(clipboardDetectionProvider.notifier)
@@ -306,7 +343,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           .read(clipboardDetectionProvider
                                               .notifier)
                                           .setManualUrl(u);
-                                      _warmResolveCache(u);
+                                      _warmResolveCache(url: u, immediate: true);
                                     });
                                   },
                           ),
@@ -324,13 +361,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
 class _HeroDownloadButton extends StatefulWidget {
   const _HeroDownloadButton({
-    required this.busy,
+    required this.showProgress,
+    required this.tapEnabled,
     required this.hasLink,
     required this.onPressed,
+    this.prefetching = false,
   });
 
-  final bool busy;
+  final bool showProgress;
+  final bool tapEnabled;
   final bool hasLink;
+  final bool prefetching;
   final VoidCallback onPressed;
 
   @override
@@ -358,13 +399,14 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
   @override
   void didUpdateWidget(covariant _HeroDownloadButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.hasLink != widget.hasLink || oldWidget.busy != widget.busy) {
+    if (oldWidget.hasLink != widget.hasLink ||
+        oldWidget.showProgress != widget.showProgress) {
       _syncBreathing();
     }
   }
 
   void _syncBreathing() {
-    final breathe = widget.hasLink && !widget.busy;
+    final breathe = widget.hasLink && !widget.showProgress;
     if (breathe) {
       if (!_glow.isAnimating) {
         _glow.repeat(reverse: true);
@@ -384,12 +426,17 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final busy = widget.busy;
+    final progress = widget.showProgress;
+    final canTap = widget.tapEnabled;
     const gradient = VortexTokens.heroGradient;
 
     return Semantics(
       button: true,
-      label: busy ? 'Téléchargement en cours' : 'Télécharger',
+      label: progress
+          ? (widget.prefetching
+              ? 'Analyse du lien'
+              : 'Téléchargement en cours')
+          : 'Télécharger',
       child: SizedBox(
         width: _size + 36,
         height: _size + 36,
@@ -399,8 +446,8 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
             AnimatedBuilder(
               animation: _glow,
               builder: (context, child) {
-                final breathe = widget.hasLink && !busy;
-                final pressScale = _pressed && !busy ? 0.94 : 1.0;
+                final breathe = widget.hasLink && !progress;
+                final pressScale = _pressed && canTap ? 0.94 : 1.0;
                 final breatheScale = breathe
                     ? 1.0 + 0.085 * Curves.easeInOut.transform(_glow.value)
                     : 1.0;
@@ -410,14 +457,16 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
                 );
               },
               child: GestureDetector(
-                onTapDown: busy ? null : (_) => setState(() => _pressed = true),
-                onTapUp: busy
-                    ? null
-                    : (_) {
+                onTapDown:
+                    canTap ? (_) => setState(() => _pressed = true) : null,
+                onTapUp: canTap
+                    ? (_) {
                         setState(() => _pressed = false);
                         widget.onPressed();
-                      },
-                onTapCancel: busy ? null : () => setState(() => _pressed = false),
+                      }
+                    : null,
+                onTapCancel:
+                    canTap ? () => setState(() => _pressed = false) : null,
                 child: Material(
                   elevation: 0,
                   shadowColor: Colors.transparent,
@@ -428,14 +477,14 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
                       shape: BoxShape.circle,
                       border: Border.all(
                         width: 1.5,
-                        color: busy
+                        color: progress
                             ? Colors.white.withValues(alpha: 0.18)
                             : Colors.white.withValues(alpha: 0.28),
                       ),
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: busy
+                        colors: progress
                             ? const [
                                 Color(0xFF1E2230),
                                 Color(0xFF12151E),
@@ -449,7 +498,7 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          if (busy)
+                          if (progress)
                             const SizedBox(
                               width: 40,
                               height: 40,
@@ -466,7 +515,9 @@ class _HeroDownloadButtonState extends State<_HeroDownloadButton>
                             ),
                           const SizedBox(height: 8),
                           Text(
-                            'Télécharger',
+                            progress && widget.prefetching
+                                ? 'Analyse…'
+                                : 'Télécharger',
                             style: theme.textTheme.titleMedium?.copyWith(
                               color: _fg,
                               fontWeight: FontWeight.w700,

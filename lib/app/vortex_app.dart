@@ -8,6 +8,7 @@ import 'dart:async';
 import '../clipboard/clipboard_detection.dart';
 import '../core/design/vortex_theme.dart';
 import '../core/logging/vortex_logger.dart';
+import '../resolver/link_prefetch.dart';
 import '../resolver/platform/extractor_service.dart';
 import '../resolver/platform/ytdlp_bootstrap.dart';
 import 'providers.dart';
@@ -28,9 +29,18 @@ class _VortexAppState extends ConsumerState<VortexApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Future.microtask(() async {
+      if (ExtractorService.isPlatform) {
+        unawaited(ExtractorService.ensureReady());
+      } else {
+        unawaited(YtdlpBootstrap.ensureBinary());
+      }
       await ref.read(downloadManagerProvider).restoreInterrupted();
       ref.read(tasksRefreshProvider.notifier).bump();
       await ref.read(clipboardDetectionProvider.notifier).onAppResumed();
+      final clipUrl = ref.read(clipboardDetectionProvider).url;
+      if (clipUrl != null && clipUrl.trim().isNotEmpty) {
+        ref.read(linkPrefetchProvider.notifier).scheduleNow(clipUrl);
+      }
       unawaited(Future(() async {
         if (ExtractorService.isPlatform) {
           await ExtractorService.ensureReady();
@@ -51,7 +61,15 @@ class _VortexAppState extends ConsumerState<VortexApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      ref.read(clipboardDetectionProvider.notifier).onAppResumed();
+      unawaited(_onResume());
+    }
+  }
+
+  Future<void> _onResume() async {
+    await ref.read(clipboardDetectionProvider.notifier).onAppResumed();
+    final clipUrl = ref.read(clipboardDetectionProvider).url;
+    if (clipUrl != null && clipUrl.trim().isNotEmpty) {
+      ref.read(linkPrefetchProvider.notifier).scheduleNow(clipUrl);
     }
   }
 

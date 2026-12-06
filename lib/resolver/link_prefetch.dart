@@ -6,17 +6,34 @@ import '../app/providers.dart';
 import '../core/utils/url_security.dart';
 import 'resolve_result.dart';
 
-/// Cache de résolution (pré-chargement silencieux ; pas réutilisé tel quel au tap).
+/// Cache de résolution + pré-chargement silencieux à l’accueil.
 class LinkResolveState {
   const LinkResolveState({
     this.url,
     this.result,
     this.resolvedAt,
+    this.resolving = false,
   });
 
   final String? url;
   final ResolveResult? result;
   final DateTime? resolvedAt;
+  final bool resolving;
+
+  LinkResolveState copyWith({
+    String? url,
+    ResolveResult? result,
+    DateTime? resolvedAt,
+    bool? resolving,
+    bool clearResult = false,
+  }) {
+    return LinkResolveState(
+      url: url ?? this.url,
+      result: clearResult ? null : (result ?? this.result),
+      resolvedAt: resolvedAt ?? this.resolvedAt,
+      resolving: resolving ?? this.resolving,
+    );
+  }
 }
 
 class LinkResolveNotifier extends Notifier<LinkResolveState> {
@@ -24,7 +41,7 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
   Future<ResolveResult>? _inFlight;
   String? _inFlightUrl;
 
-  /// Durée pendant laquelle le préchargement évite une nouvelle analyse.
+  /// Durée pendant laquelle un résultat réussi est réutilisé au tap Télécharger.
   static const prefetchTtl = Duration(minutes: 4);
 
   @override
@@ -37,8 +54,13 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
     state = const LinkResolveState();
   }
 
-  /// Prépare le lien en arrière-plan (sans changer l’UI).
-  void schedule(String raw) {
+  /// Pré-charge en arrière-plan (debounce pour la saisie au clavier).
+  void schedule(String raw) => _enqueue(raw, immediate: false);
+
+  /// Pré-charge tout de suite (presse-papiers, collage, lien détecté).
+  void scheduleNow(String raw) => _enqueue(raw, immediate: true);
+
+  void _enqueue(String raw, {required bool immediate}) {
     final normalized = _normalize(raw);
     if (normalized == null) {
       invalidate();
@@ -46,17 +68,24 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
     }
     if (state.url == normalized &&
         _isPrefetchFresh(normalized) &&
-        (state.result != null || _inFlightUrl == normalized)) {
+        state.result is ResolveSuccess) {
+      return;
+    }
+    if (_inFlightUrl == normalized && _inFlight != null) {
       return;
     }
     _debounce?.cancel();
-    state = LinkResolveState(url: normalized, resolvedAt: state.resolvedAt);
-    _debounce = Timer(const Duration(milliseconds: 350), () {
+    state = state.copyWith(url: normalized, resolving: true, clearResult: true);
+    if (immediate) {
+      unawaited(_resolve(normalized));
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 180), () {
       unawaited(_resolve(normalized));
     });
   }
 
-  /// Toujours ré-analyse avant un téléchargement (URLs CDN signées).
+  /// Résultat pour le tap Télécharger : cache récent ou analyse en cours.
   Future<ResolveResult> resolveForDownload(String raw) async {
     final normalized = _normalize(raw);
     if (normalized == null) {
@@ -65,7 +94,18 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
     if (_inFlightUrl == normalized && _inFlight != null) {
       return _inFlight!;
     }
+    if (_isPrefetchFresh(normalized) && state.result is ResolveSuccess) {
+      return state.result!;
+    }
     return _resolve(normalized);
+  }
+
+  bool isResolvingUrl(String? raw) {
+    final normalized = raw == null ? null : _normalize(raw);
+    if (normalized == null) return false;
+    return state.resolving &&
+        state.url == normalized &&
+        (_inFlight != null || state.result == null);
   }
 
   bool _isPrefetchFresh(String url) {
@@ -82,6 +122,7 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
 
     _debounce?.cancel();
     _inFlightUrl = url;
+    state = state.copyWith(url: url, resolving: true);
     final future = _analyze(url);
     _inFlight = future;
     try {
@@ -90,6 +131,9 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
       if (_inFlightUrl == url) {
         _inFlight = null;
         _inFlightUrl = null;
+      }
+      if (state.url == url) {
+        state = state.copyWith(resolving: false);
       }
     }
   }
@@ -105,6 +149,7 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
         url: url,
         result: result,
         resolvedAt: DateTime.now(),
+        resolving: false,
       );
       return result;
     } catch (e) {
@@ -113,6 +158,7 @@ class LinkResolveNotifier extends Notifier<LinkResolveState> {
         url: url,
         result: failure,
         resolvedAt: DateTime.now(),
+        resolving: false,
       );
       return failure;
     }

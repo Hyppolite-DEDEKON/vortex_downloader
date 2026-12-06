@@ -14,9 +14,11 @@ abstract final class VariantCatalog {
   ) async {
     final url = uri.toString();
     if (YoutubePlatformExtractor.matchesHost(uri.host)) {
-      final native = await YoutubePlatformExtractor().listVariants(uri);
-      final ytdlp = await YtdlpVariantList.list(url, locator);
-      return _unionVariants(native, ytdlp);
+      final results = await Future.wait([
+        YoutubePlatformExtractor().listVariants(uri),
+        YtdlpVariantList.list(url, locator),
+      ]);
+      return _unionVariants(results[0], results[1]);
     }
     if (TiktokPlatformExtractor.matchesHost(uri.host)) {
       return _tiktokVariants(url);
