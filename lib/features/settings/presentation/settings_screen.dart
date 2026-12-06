@@ -31,8 +31,21 @@ class SettingsScreen extends ConsumerWidget {
               children: [
                 Text('Vortex', style: Theme.of(context).textTheme.titleLarge),
                 const Text('One link. One tap.'),
-                const SizedBox(height: 4),
-                const Text('Version 2.0.0'),
+                Text(
+                  'Téléchargeur de liens',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                ref.watch(appVersionLabelProvider).when(
+                      data: (label) => Text(label),
+                      loading: () => Text(
+                        'Version…',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      error: (_, _) => const Text('Version —'),
+                    ),
               ],
             ),
           ),

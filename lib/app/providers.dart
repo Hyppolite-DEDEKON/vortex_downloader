@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../downloads/download_live_metrics.dart';
@@ -193,6 +194,13 @@ final themeModeProvider = Provider<ThemeMode>((ref) {
     AppThemeMode.light => ThemeMode.light,
     AppThemeMode.dark => ThemeMode.dark,
   };
+});
+
+final appVersionLabelProvider = FutureProvider<String>((ref) async {
+  final info = await PackageInfo.fromPlatform();
+  final build = info.buildNumber.trim();
+  if (build.isEmpty) return 'Version ${info.version}';
+  return 'Version ${info.version} ($build)';
 });
 
 final mediaOpenerProvider = Provider((ref) => MediaOpener());
