@@ -7,6 +7,24 @@ abstract final class YtdlpFormatPick {
 
   static const mergedFormatSelectorCompat = 'bestvideo+bestaudio/b[acodec!=none][vcodec!=none]';
 
+  /// Meta/Facebook : flux DASH séparés (sans filtre `ext=` trop strict).
+  static const facebookMergedFormatSelector =
+      'bestvideo*+bestaudio/bestvideo+bestaudio';
+
+  static bool prefersMergedDownload(String pageUrl) {
+    final host = Uri.tryParse(pageUrl)?.host.toLowerCase() ?? '';
+    return host.contains('facebook') ||
+        host.contains('fb.watch') ||
+        host == 'fb.me';
+  }
+
+  static String mergeSelectorForPageUrl(String pageUrl) {
+    if (prefersMergedDownload(pageUrl)) {
+      return facebookMergedFormatSelector;
+    }
+    return mergedFormatSelector;
+  }
+
   /// Options yt-dlp pour forcer le mux en MP4 (via FFmpeg embarqué).
   static Map<String?, String?> get mergeDownloadOptions => {
         '--merge-output-format': 'mp4',
@@ -114,6 +132,36 @@ abstract final class YtdlpFormatPick {
       height: info.height,
       formatId: 'selected',
     );
+  }
+
+  /// Piste vidéo + piste audio explicites (IDs yt-dlp) — le plus fiable pour Facebook.
+  static String? dashTracksMergeSelector(VideoInfo info) {
+    VideoFormat? bestVideo;
+    VideoFormat? bestAudio;
+    for (final raw in info.formats ?? const <VideoFormat?>[]) {
+      final f = raw;
+      if (f == null) continue;
+      final id = f.formatId?.trim();
+      if (id == null || id.isEmpty) continue;
+      final url = f.url?.trim();
+      if (url == null || !url.startsWith('http')) continue;
+
+      final v = f.vcodec ?? 'none';
+      final a = f.acodec ?? 'none';
+      final hasV = _hasTrack(v);
+      final hasA = _hasTrack(a);
+      if (hasV && !hasA) {
+        final h = f.height ?? 0;
+        final bestH = bestVideo?.height ?? 0;
+        if (bestVideo == null || h > bestH) bestVideo = f;
+      } else if (hasA && !hasV) {
+        final score = f.tbr ?? f.filesize ?? 0;
+        final bestScore = bestAudio?.tbr ?? bestAudio?.filesize ?? 0;
+        if (bestAudio == null || score > bestScore) bestAudio = f;
+      }
+    }
+    if (bestVideo == null || bestAudio == null) return null;
+    return '${bestVideo.formatId}+${bestAudio.formatId}';
   }
 
   static bool _hasTrack(String? codec) =>

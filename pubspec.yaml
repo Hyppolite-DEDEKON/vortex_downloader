@@ -60,6 +60,8 @@ dependencies:
   video_player: ^2.10.0
   just_audio: ^0.10.4
   package_info_plus: ^10.2.2
+  receive_sharing_intent:
+    path: third_party/receive_sharing_intent
 
 dev_dependencies:
   flutter_test:

@@ -8,6 +8,10 @@ abstract class SourceResolver {
 }
 
 class ProbeContext {
-  ProbeContext(this.dio);
+  ProbeContext(this.dio, {this.quickExtract = false});
+
   final Dio dio;
+
+  /// Prefetch : une seule extraction yt-dlp, sans essais de fusion lourds.
+  final bool quickExtract;
 }

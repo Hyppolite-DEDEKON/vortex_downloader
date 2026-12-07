@@ -79,6 +79,11 @@ class DownloadManager {
     required AnalyzedResource resource,
     OutputProfile outputProfile = OutputProfile.hd,
   }) async {
+    var headers = resource.downloadHeaders;
+    if (ExtractorDownloadHeaders.isMergedDownload(headers) &&
+        ExtractorService.isPlatform) {
+      headers = ExtractorDownloadHeaders.mergedForPageUrl(sourceUrl);
+    }
     final task = DownloadTask(
       id: _uuid.v4(),
       sourceUrl: sourceUrl,
@@ -89,7 +94,7 @@ class DownloadManager {
       status: DownloadStatus.queued,
       createdAt: DateTime.now(),
       supportsResume: resource.supportsResume,
-      downloadHeaders: resource.downloadHeaders,
+      downloadHeaders: headers,
       thumbnailUrl: resource.thumbnailUrl,
       outputProfile: outputProfile,
     );

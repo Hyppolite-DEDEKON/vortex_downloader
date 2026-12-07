@@ -8,6 +8,7 @@ import '../../../core/design/vortex_tokens.dart';
 import '../../../core/logging/vortex_logger.dart';
 import '../../../core/utils/url_security.dart';
 import '../../../features/downloads/domain/download_selection.dart';
+import '../../../downloads/extractor_download_headers.dart';
 import '../../../resolver/link_prefetch.dart';
 import '../../../resolver/resolve_result.dart';
 import 'quality_picker_sheet.dart';
@@ -22,26 +23,48 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _urlCtrl = TextEditingController();
   bool _busy = false;
-  bool _replaceDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final det = ref.read(clipboardDetectionProvider);
+      VortexLog.app.info(
+        'Accueil 1er frame : detection.url=${det.url} '
+        'champ=${_urlCtrl.text.trim().isEmpty ? "∅" : _urlCtrl.text.trim()}',
+      );
       _applyClipboardToUrlField();
-      _warmResolveCache(immediate: true);
+      final u = det.url?.trim();
+      if (u != null && u.isNotEmpty) {
+        _warmResolveCache(url: u, immediate: true);
+      } else {
+        ref.read(linkPrefetchProvider.notifier).invalidate();
+        VortexLog.app.fine('Accueil : pas de prefetch (aucune URL détectée)');
+      }
     });
   }
 
   /// Affiche le lien détecté dans le champ (y compris si la lecture a eu lieu avant l’accueil).
-  void _applyClipboardToUrlField({ClipboardDetectionState? fromState}) {
+  void _applyClipboardToUrlField({
+    ClipboardDetectionState? fromState,
+    bool force = false,
+  }) {
     final ClipboardDetectionState det =
         fromState ?? ref.read(clipboardDetectionProvider);
-    if (det.manualLock) return;
+    if (det.manualLock && !force) {
+      VortexLog.app.fine(
+        'Accueil champ : skip sync (manualLock) url=${det.url}',
+      );
+      return;
+    }
     final url = det.url?.trim();
     if (url == null || url.isEmpty) return;
     if (_urlCtrl.text.trim() == url) return;
+    VortexLog.app.info(
+      'Accueil champ : ${_urlCtrl.text.trim().isEmpty ? "∅" : _urlCtrl.text.trim()} '
+      '→ $url (force=$force)',
+    );
     _urlCtrl.value = TextEditingValue(
       text: url,
       selection: TextSelection.collapsed(offset: url.length),
@@ -88,7 +111,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
 
     setState(() => _busy = true);
-    VortexLog.app.info('Téléchargement demandé : $url');
+    final detUrl = ref.read(clipboardDetectionProvider).url;
+    VortexLog.app.info(
+      'Téléchargement demandé : $url | champ=${_urlCtrl.text.trim()} '
+      'detection=${detUrl ?? "∅"} prefetch=${ref.read(linkPrefetchProvider).url}',
+    );
 
     try {
       final result =
@@ -96,12 +123,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (!mounted) return;
       switch (result) {
         case final ResolveSuccess success:
+          VortexLog.app.info(
+            'resolveForDownload : OK ${success.resource.fileName} '
+            'variantes=${success.choices.length} '
+            'fusion=${success.resource.downloadHeaders?['x-vortex-ytdlp-merge'] == '1'}',
+          );
           final settings = ref.read(settingsProvider);
           final choices = success.choices;
           var selections = [
             DownloadSelection(resource: success.resource),
           ];
-          if (settings.promptQualityChoice) {
+          if (settings.promptQualityChoice && choices.length > 1) {
             if (!mounted) return;
             setState(() => _busy = false);
             final picked = await showQualityPickerSheet(
@@ -113,6 +145,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             if (!mounted) return;
             if (picked == null) return;
             selections = picked.selections;
+          } else if (choices.length == 1) {
+            selections = [
+              DownloadSelection(resource: choices.first.resource),
+            ];
+            VortexLog.app.info(
+              'Téléchargement : format unique (${choices.first.label}), '
+              'fusion=${ExtractorDownloadHeaders.isMergedDownload(choices.first.resource.downloadHeaders)}',
+            );
           }
           await _startDownloads(url, selections);
         case ResolveFailure(:final message):
@@ -140,6 +180,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (selections.isEmpty) return;
     final manager = ref.read(downloadManagerProvider);
     for (final selection in selections) {
+      final merged = ExtractorDownloadHeaders.isMergedDownload(
+        selection.resource.downloadHeaders,
+      );
+      VortexLog.app.info(
+        'Téléchargement : file en file ${selection.resource.fileName} '
+        'fusion=$merged',
+      );
       final task = await manager.createTask(
         sourceUrl: source,
         resource: selection.resource,
@@ -173,66 +220,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     return ref.read(clipboardDetectionProvider).url?.trim() ?? '';
   }
 
-  Future<void> _promptReplaceClipboardLink(String newUrl) async {
-    if (_replaceDialogOpen || _busy) return;
-    final current = _displayedUrl;
-    if (current == newUrl) {
-      ref.read(clipboardDetectionProvider.notifier).clearPendingReplacement();
-      return;
-    }
-
-    _replaceDialogOpen = true;
-    final domain = UrlSecurity.domainFromUrl(newUrl);
-    final replace = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nouveau lien détecté'),
-        content: Text(
-          current.isEmpty
-              ? 'Utiliser le lien du presse-papiers ($domain) ?'
-              : 'Remplacer le lien actuel par celui du presse-papiers ($domain) ?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(current.isEmpty ? 'Annuler' : 'Garder l’actuel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remplacer'),
-          ),
-        ],
-      ),
-    );
-    _replaceDialogOpen = false;
-    if (!mounted) return;
-
-    final notifier = ref.read(clipboardDetectionProvider.notifier);
-    if (replace == true) {
-      _urlCtrl.text = newUrl;
-      notifier.acceptPendingReplacement();
-      _warmResolveCache(url: newUrl, immediate: true);
-    } else {
-      notifier.declinePendingReplacement();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     ref.listen(clipboardDetectionProvider, (previous, next) {
-      final pending = next.pendingReplacementUrl;
-      if (pending != null &&
-          pending != previous?.pendingReplacementUrl) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _promptReplaceClipboardLink(pending);
-        });
-        return;
+      if (next.url != previous?.url) {
+        VortexLog.clipboard.fine(
+          'Accueil listen : url ${previous?.url} → ${next.url}',
+        );
       }
       if (next.url != null && next.url != previous?.url) {
         _warmResolveCache(url: next.url, immediate: true);
       }
       if (next.phase == DetectionPhase.detected && next.url != null) {
-        _applyClipboardToUrlField(fromState: next);
+        final urlChanged = next.url != previous?.url;
+        _applyClipboardToUrlField(fromState: next, force: urlChanged);
       }
     });
 

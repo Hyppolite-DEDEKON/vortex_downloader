@@ -15,6 +15,7 @@ class _PickerOption {
     required this.subtitle,
     required this.bytesLabel,
     required this.selection,
+    required this.sortKey,
   });
 
   final String id;
@@ -22,6 +23,7 @@ class _PickerOption {
   final String subtitle;
   final String bytesLabel;
   final DownloadSelection selection;
+  final int sortKey;
 }
 
 class _OptionSection {
@@ -286,18 +288,8 @@ List<_PickerOption> _buildOptions(
           if (defaultResource != null)
             MediaVariant.fromResource(defaultResource),
         ];
-  final sorted = [...source];
-  sorted.sort((a, b) {
-    final sa = a.resource.totalBytes;
-    final sb = b.resource.totalBytes;
-    if (sa == null && sb == null) return a.sortKey.compareTo(b.sortKey);
-    if (sa == null) return 1;
-    if (sb == null) return -1;
-    return sa.compareTo(sb);
-  });
-
   final out = <_PickerOption>[];
-  for (final v in sorted) {
+  for (final v in source) {
     final audioOnly = v.resource.contentKind == ContentKind.audio ||
         v.label.toLowerCase().contains('audio seul');
     final mergedHd = ExtractorDownloadHeaders.isMergedDownload(
@@ -317,9 +309,23 @@ List<_PickerOption> _buildOptions(
           resource: v.resource,
           outputProfile: OutputProfile.hd,
         ),
+        sortKey: v.sortKey,
       ),
     );
   }
+  out.sort((a, b) {
+    final am = ExtractorDownloadHeaders.isMergedDownload(
+      a.selection.resource.downloadHeaders,
+    );
+    final bm = ExtractorDownloadHeaders.isMergedDownload(
+      b.selection.resource.downloadHeaders,
+    );
+    if (am != bm) return am ? -1 : 1;
+    final aa = _isAudioOnlyOption(a);
+    final ba = _isAudioOnlyOption(b);
+    if (aa != ba) return aa ? 1 : -1;
+    return b.sortKey.compareTo(a.sortKey);
+  });
   return out;
 }
 
@@ -545,19 +551,21 @@ String _initialOptionId(
   List<_PickerOption> options,
   AnalyzedResource? defaultResource,
 ) {
-  if (defaultResource != null) {
-    final hd = options.where(
-      (o) =>
-          o.selection.outputProfile == OutputProfile.hd &&
-          o.selection.resource.finalUrl == defaultResource.finalUrl,
-    );
-    if (hd.isNotEmpty) return hd.first.id;
-  }
+  final merged = options.where(
+    (o) => ExtractorDownloadHeaders.isMergedDownload(
+      o.selection.resource.downloadHeaders,
+    ),
+  );
+  if (merged.isNotEmpty) return merged.first.id;
+
   final completeVideo = options.where((o) => !_isAudioOnlyOption(o));
   if (completeVideo.isNotEmpty) return completeVideo.first.id;
 
-  final firstHd = options.where(
-    (o) => o.selection.outputProfile == OutputProfile.hd,
-  );
-  return firstHd.isNotEmpty ? firstHd.first.id : options.first.id;
+  if (defaultResource != null) {
+    final match = options.where(
+      (o) => o.selection.resource.finalUrl == defaultResource.finalUrl,
+    );
+    if (match.isNotEmpty) return match.first.id;
+  }
+  return options.first.id;
 }

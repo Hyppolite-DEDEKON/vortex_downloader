@@ -16,7 +16,7 @@ Application **Flutter** open source : interface type *liquid glass*, analyse de 
 
 | Domaine | Détail |
 |--------|--------|
-| **Accueil** | Coller ou partager une URL, pré-analyse du lien, proposition de téléchargement |
+| **Accueil** | Coller, **Partager → Vortex** (Android) ou presse-papiers ; pré-analyse du lien |
 | **Plateformes** | YouTube, TikTok, Instagram, Facebook, X/Twitter, Vimeo, Twitch, Reddit, SoundCloud, etc. (via résolveurs dédiés + **yt-dlp**) |
 | **Qualité** | Feuille de choix vidéo complète / audio seul, fusion HD (YouTube + Android / extracteur) |
 | **Téléchargements** | File d’attente, pause / reprise (HTTP Range quand supporté), vitesse et ETA, retry si lien expiré |

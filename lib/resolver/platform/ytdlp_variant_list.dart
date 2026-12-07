@@ -1,15 +1,14 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:extractor/extractor.dart';
 
 import '../../downloads/extractor_download_headers.dart';
+import '../../core/logging/vortex_logger.dart';
 import '../../core/utils/file_name_utils.dart';
 import '../../core/utils/format_utils.dart';
 import '../analyzed_resource.dart';
 import '../media_variant.dart';
 import 'extractor_service.dart' show ExtractorService, YtdlpMime;
 import 'ytdlp_format_pick.dart';
+import 'ytdlp_json_cache.dart';
 import 'ytdlp_locator.dart';
 
 abstract final class YtdlpVariantList {
@@ -22,12 +21,13 @@ abstract final class YtdlpVariantList {
     }
     final bin = await locator.binary();
     if (bin == null) return const [];
-    return _fromProcess(bin, pageUrl);
+    return _fromProcess(locator, pageUrl);
   }
 
   static Future<List<MediaVariant>> _fromExtractor(String pageUrl) async {
-    if (!await ExtractorService.ensureReady()) return const [];
-    final info = await YoutubeDLFlutter.instance.getVideoInfo(pageUrl);
+    try {
+      if (!await ExtractorService.ensureReady()) return const [];
+      final info = await ExtractorService.fetchVideoInfo(pageUrl);
     final title = FileNameUtils.sanitize((info.title ?? 'video').trim());
     final thumb = normalizeThumbnailUrl(info.thumbnail);
     final staged = <_StagedVariant>[];
@@ -89,20 +89,22 @@ abstract final class YtdlpVariantList {
     );
     out.sort((a, b) => b.sortKey.compareTo(a.sortKey));
     return _dedupeByUrl(out);
+    } catch (e, st) {
+      VortexLog.ytdlp.fine('Variantes extractor indisponibles : $e', e, st);
+      return const [];
+    }
   }
 
   static Future<List<MediaVariant>> _fromProcess(
-    String bin,
+    YtdlpLocator locator,
     String pageUrl,
   ) async {
-    final result = await Process.run(
-      bin,
-      ['--no-playlist', '--no-warnings', '-J', pageUrl],
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
-    );
-    if (result.exitCode != 0) return const [];
-    final json = jsonDecode(result.stdout as String) as Map<String, dynamic>;
+    Map<String, dynamic> json;
+    try {
+      json = await YtdlpJsonCache.fetch(pageUrl, locator);
+    } catch (_) {
+      return const [];
+    }
     final title = FileNameUtils.sanitize(
       (json['title'] as String? ?? 'video').trim(),
     );
@@ -295,10 +297,17 @@ abstract final class YtdlpVariantList {
     required List<_StagedVariant> staged,
   }) {
     if (!ExtractorService.isPlatform) return out;
+    final hasMerged = out.any(
+      (v) => ExtractorDownloadHeaders.isMergedDownload(v.resource.downloadHeaders),
+    );
+    if (hasMerged) return out;
+
+    final facebookDash = YtdlpFormatPick.prefersMergedDownload(pageUrl) &&
+        staged.any((s) => _hasTrack(s.vcodec));
     final hasVideo = out.any(
       (v) => v.resource.contentKind == ContentKind.video,
     );
-    if (hasVideo) return out;
+    if (hasVideo && !facebookDash) return out;
     if (!staged.any((s) => _hasTrack(s.vcodec))) return out;
 
     final fileName = title.endsWith('.mp4') ? title : '$title.mp4';
@@ -315,7 +324,7 @@ abstract final class YtdlpVariantList {
           resolverName: 'yt-dlp',
           contentKind: ContentKind.video,
           thumbnailUrl: thumb,
-          downloadHeaders: ExtractorDownloadHeaders.merged(),
+          downloadHeaders: ExtractorDownloadHeaders.mergedForPageUrl(pageUrl),
         ),
       ),
       ...out,

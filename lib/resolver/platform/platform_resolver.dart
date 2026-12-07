@@ -33,7 +33,10 @@ class PlatformResolver implements SourceResolver {
       final native = await _youtube.resolve(uri);
       if (native is ResolveSuccess) return native;
       VortexLog.resolve.fine('Repli YouTube via yt-dlp');
-      final viaYtdlp = await _ytdlp.resolveOrUnsupported(url);
+      final viaYtdlp = await _ytdlp.resolveOrUnsupported(
+        url,
+        quick: ctx.quickExtract,
+      );
       if (viaYtdlp is ResolveSuccess) return viaYtdlp;
       if (viaYtdlp is ResolveFailure) return viaYtdlp;
       if (native is ResolveFailure) return native;
@@ -55,7 +58,7 @@ class PlatformResolver implements SourceResolver {
           'Repli TikTok via yt-dlp (${tiktok is ResolveFailure ? tiktok.message : 'échec scraper'})',
         );
       }
-      return _ytdlp.resolve(url);
+      return _ytdlp.resolve(url, quick: ctx.quickExtract);
     }
 
     return const ResolveUnsupported('Pas d’extracteur plateforme pour cet hôte.');
@@ -73,6 +76,9 @@ class YtdlpResolver implements SourceResolver {
 
   @override
   Future<ResolveResult> resolve(Uri uri, ProbeContext ctx) async {
-    return _ytdlp.resolveOrUnsupported(uri.toString());
+    return _ytdlp.resolveOrUnsupported(
+      uri.toString(),
+      quick: ctx.quickExtract,
+    );
   }
 }

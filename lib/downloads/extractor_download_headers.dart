@@ -12,10 +12,14 @@ abstract final class ExtractorDownloadHeaders {
       headers?[format] ?? YtdlpFormatPick.mergedFormatSelector;
 
   static Map<String, String> merged([
-    String formatSelector = YtdlpFormatPick.mergedFormatSelector,
+    String? formatSelector,
   ]) =>
       {
         merge: '1',
-        format: formatSelector,
+        format: formatSelector ?? YtdlpFormatPick.mergedFormatSelector,
       };
+
+  static Map<String, String> mergedForPageUrl(String pageUrl) => merged(
+        YtdlpFormatPick.mergeSelectorForPageUrl(pageUrl),
+      );
 }

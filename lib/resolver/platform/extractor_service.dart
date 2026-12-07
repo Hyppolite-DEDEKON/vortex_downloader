@@ -13,6 +13,7 @@ import '../../core/utils/format_utils.dart';
 import '../../downloads/extractor_download_headers.dart';
 import '../analyzed_resource.dart';
 import '../resolve_result.dart';
+import 'merged_video_probe.dart';
 import 'ytdlp_format_pick.dart';
 
 /// yt-dlp embarqué sur Android via le plugin [extractor].
@@ -24,7 +25,53 @@ abstract final class ExtractorService {
   static bool _ready = false;
   static Future<void>? _initFuture;
 
+  static const _infoCacheTtl = Duration(minutes: 4);
+  static final _infoCache = <String, _InfoCacheEntry>{};
+  static final _infoInflight = <String, Future<VideoInfo>>{};
+
   static bool get isReady => _ready;
+
+  static String _cacheKey(String url) => url.trim();
+
+  static void invalidateInfoCache([String? pageUrl]) {
+    if (pageUrl == null) {
+      _infoCache.clear();
+      _infoInflight.clear();
+      return;
+    }
+    final key = _cacheKey(pageUrl);
+    _infoCache.remove(key);
+    _infoInflight.remove(key);
+  }
+
+  /// Une extraction yt-dlp par URL (cache + déduplication des appels parallèles).
+  static Future<VideoInfo> fetchVideoInfo(String pageUrl) async {
+    if (!await ensureReady()) {
+      throw StateError('extractor indisponible');
+    }
+    final key = _cacheKey(pageUrl);
+    final cached = _infoCache[key];
+    if (cached != null &&
+        DateTime.now().difference(cached.at) < _infoCacheTtl) {
+      VortexLog.ytdlp.fine('extractor cache hit : $pageUrl');
+      return cached.info;
+    }
+
+    final pending = _infoInflight[key];
+    if (pending != null) return pending;
+
+    VortexLog.ytdlp.fine('extractor getVideoInfo : $pageUrl');
+    final future = YoutubeDLFlutter.instance.getVideoInfo(pageUrl).then((info) {
+      _infoCache[key] = _InfoCacheEntry(info, DateTime.now());
+      _infoInflight.remove(key);
+      return info;
+    }).catchError((Object e) {
+      _infoInflight.remove(key);
+      throw e;
+    });
+    _infoInflight[key] = future;
+    return future;
+  }
 
   static Future<bool> ensureReady() async {
     if (!isPlatform) return false;
@@ -66,7 +113,10 @@ abstract final class ExtractorService {
     }
   }
 
-  static Future<ResolveResult> resolve(String pageUrl) async {
+  static Future<ResolveResult> resolve(
+    String pageUrl, {
+    bool quick = false,
+  }) async {
     if (!await ensureReady()) {
       return const ResolveFailure(
         'Impossible de préparer yt-dlp sur cet appareil. '
@@ -75,9 +125,17 @@ abstract final class ExtractorService {
     }
 
     try {
-      VortexLog.ytdlp.info('Extraction extractor : $pageUrl');
-      final info = await YoutubeDLFlutter.instance.getVideoInfo(pageUrl);
-      final format = await _pickResolvableFormat(pageUrl, info);
+      VortexLog.ytdlp.info(
+        quick
+            ? 'Extraction extractor (rapide) : $pageUrl'
+            : 'Extraction extractor : $pageUrl',
+      );
+      final info = await fetchVideoInfo(pageUrl);
+      final format = await _pickResolvableFormat(
+        pageUrl,
+        info,
+        tryMergedSelectors: !quick,
+      );
       final title = (info.title ?? 'video').trim();
 
       if (format != null) {
@@ -126,7 +184,7 @@ abstract final class ExtractorService {
           resolverName: 'yt-dlp',
           contentKind: ContentKind.video,
           thumbnailUrl: normalizeThumbnailUrl(info.thumbnail),
-          downloadHeaders: ExtractorDownloadHeaders.merged(),
+          downloadHeaders: ExtractorDownloadHeaders.mergedForPageUrl(pageUrl),
         ),
       );
     } on PlatformException catch (e) {
@@ -145,12 +203,19 @@ abstract final class ExtractorService {
 
   static Future<VideoFormat?> _pickResolvableFormat(
     String pageUrl,
-    VideoInfo initial,
-  ) async {
+    VideoInfo initial, {
+    bool tryMergedSelectors = true,
+  }) async {
     var format = YtdlpFormatPick.bestMuxed(initial);
-    if (format != null) return format;
+    if (format != null && _isTrustworthyMuxedFile(format)) return format;
+    if (!tryMergedSelectors) return null;
+
+    // Facebook/Meta : flux DASH séparés — ne pas prendre l’URL « muxée » d’un -f
+    // (souvent la piste audio seule avec métadonnées trompeuses).
+    if (YtdlpFormatPick.prefersMergedDownload(pageUrl)) return null;
 
     for (final selector in [
+      YtdlpFormatPick.mergeSelectorForPageUrl(pageUrl),
       YtdlpFormatPick.mergedFormatSelector,
       YtdlpFormatPick.mergedFormatSelectorCompat,
     ]) {
@@ -159,12 +224,26 @@ abstract final class ExtractorService {
         {'--format': selector},
       );
       format = YtdlpFormatPick.bestMuxed(info);
-      if (format != null) return format;
+      if (format != null && _isTrustworthyMuxedFile(format)) return format;
       format = YtdlpFormatPick.selectedMuxedFromInfo(info);
-      if (format != null) return format;
+      if (format != null && _isTrustworthyMuxedFile(format)) return format;
     }
     return null;
   }
+
+  static bool _isTrustworthyMuxedFile(VideoFormat format) {
+    if (!_hasVideoCodec(format.vcodec)) return false;
+    if (!_hasAudioCodec(format.acodec)) return false;
+    final h = format.height ?? 0;
+    if (h <= 0) return false;
+    return true;
+  }
+
+  static bool _hasVideoCodec(String? codec) =>
+      codec != null && codec.isNotEmpty && codec != 'none';
+
+  static bool _hasAudioCodec(String? codec) =>
+      codec != null && codec.isNotEmpty && codec != 'none';
 
   /// Télécharge et fusionne via yt-dlp + FFmpeg vers [targetPath].
   static Future<void> downloadMergedToFile({
@@ -181,58 +260,126 @@ abstract final class ExtractorService {
 
     final dir = p.dirname(targetPath);
     final stem = _mergeStemFromPartPath(targetPath);
-    final request = DownloadRequest(
-      url: pageUrl,
-      outputPath: dir,
-      outputTemplate: '$stem.%(ext)s',
-      format: formatSelector,
-      noPlaylist: true,
-      embedThumbnail: false,
-      embedMetadata: false,
-      customOptions: YtdlpFormatPick.mergeDownloadOptions,
-      processId: processId,
-    );
-
-    VortexLog.ytdlp.info('Téléchargement fusionné → $targetPath');
-    final result = await YoutubeDLFlutter.instance.download(request);
-    if (result.status != OperationStatus.success) {
-      final msg = result.errorMessage?.trim();
-      throw DownloadException(
-        msg == null || msg.isEmpty
-            ? 'Échec de la fusion audio/vidéo.'
-            : msg,
-      );
+    final info = await fetchVideoInfo(pageUrl);
+    final dashIds = YtdlpFormatPick.dashTracksMergeSelector(info);
+    if (dashIds != null) {
+      VortexLog.ytdlp.info('Fusion Facebook : pistes $dashIds');
     }
+    final selectors = <String>[
+      ?dashIds,
+      formatSelector,
+      YtdlpFormatPick.mergeSelectorForPageUrl(pageUrl),
+      YtdlpFormatPick.facebookMergedFormatSelector,
+      YtdlpFormatPick.mergedFormatSelectorCompat,
+      YtdlpFormatPick.mergedFormatSelector,
+    ];
+    final seen = <String>{};
+    final orderedSelectors =
+        selectors.where((s) => s.isNotEmpty && seen.add(s)).toList();
 
-    final produced = await _resolveMergedOutputFile(
-      dir: dir,
-      stem: stem,
-      reportedPath: result.outputPath?.trim(),
-    );
-    if (produced == null) {
-      VortexLog.ytdlp.warning(
-        'Fichier fusionné introuvable (rapporté : ${result.outputPath})',
-      );
-      throw const DownloadException('Fichier fusionné absent sur le disque.');
-    }
-
-    final producedFile = File(produced);
-    final size = await producedFile.length();
     VortexLog.ytdlp.info(
-      'Fusion produite : $produced (${FormatUtils.formatBytes(size)})',
+      'Téléchargement fusionné → $targetPath '
+      '(essais : ${orderedSelectors.length})',
     );
-    if (size < 48 * 1024) {
-      throw const DownloadException(
-        'Fichier trop petit — la fusion audio/vidéo a probablement échoué.',
+
+    String? produced;
+    String? lastError;
+    for (final selector in orderedSelectors) {
+      await _deleteMergeArtifacts(dir, stem);
+      VortexLog.ytdlp.fine('Fusion : format $selector');
+      final result = await YoutubeDLFlutter.instance.download(
+        DownloadRequest(
+          url: pageUrl,
+          outputPath: dir,
+          outputTemplate: '$stem.%(ext)s',
+          format: selector,
+          noPlaylist: true,
+          embedThumbnail: false,
+          embedMetadata: false,
+          customOptions: YtdlpFormatPick.mergeDownloadOptions,
+          processId: processId,
+        ),
+      );
+      if (result.status != OperationStatus.success) {
+        lastError = result.errorMessage?.trim();
+        VortexLog.ytdlp.warning(
+          'Fusion échouée ($selector) : ${lastError ?? "erreur inconnue"}',
+        );
+        continue;
+      }
+
+      final candidate = await _resolveMergedOutputFile(
+        dir: dir,
+        stem: stem,
+        reportedPath: result.outputPath?.trim(),
+      );
+      if (candidate == null) {
+        VortexLog.ytdlp.warning(
+          'Fusion : fichier absent ($selector, rapporté ${result.outputPath})',
+        );
+        continue;
+      }
+
+      final candidateFile = File(candidate);
+      final size = await candidateFile.length();
+      if (size < 48 * 1024) {
+        VortexLog.ytdlp.warning(
+          'Fusion : fichier trop petit ($selector, ${FormatUtils.formatBytes(size)})',
+        );
+        await _tryDeleteFile(candidateFile);
+        continue;
+      }
+
+      if (!await MergedVideoProbe.hasVideoTrack(candidate)) {
+        VortexLog.ytdlp.warning(
+          'Fusion : pas de piste vidéo ($selector, ${FormatUtils.formatBytes(size)})',
+        );
+        await _tryDeleteFile(candidateFile);
+        continue;
+      }
+
+      produced = candidate;
+      VortexLog.ytdlp.info(
+        'Fusion produite : $candidate ($selector, ${FormatUtils.formatBytes(size)})',
+      );
+      break;
+    }
+
+    if (produced == null) {
+      throw DownloadException(
+        lastError == null || lastError.isEmpty
+            ? 'Impossible d’obtenir une vidéo avec image (Facebook). '
+                'Réessayez ou mettez à jour yt-dlp dans l’app.'
+            : lastError,
       );
     }
 
     await _deleteMergeFragments(dir, stem, keepPath: produced);
 
+    final producedFile = File(produced);
     final target = File(targetPath);
     if (p.normalize(produced) != p.normalize(targetPath)) {
       if (await target.exists()) await target.delete();
       await producedFile.rename(targetPath);
+    }
+  }
+
+  static Future<void> _tryDeleteFile(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (e) {
+      VortexLog.ytdlp.fine('Suppression fichier fusion : $e');
+    }
+  }
+
+  static Future<void> _deleteMergeArtifacts(String dir, String stem) async {
+    final directory = Directory(dir);
+    if (!await directory.exists()) return;
+    await for (final entity in directory.list()) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (!name.startsWith(stem)) continue;
+      await _tryDeleteFile(entity);
     }
   }
 
@@ -337,6 +484,12 @@ abstract final class ExtractorService {
       VortexLog.ytdlp.fine('Annulation extractor $processId : $e');
     }
   }
+}
+
+class _InfoCacheEntry {
+  _InfoCacheEntry(this.info, this.at);
+  final VideoInfo info;
+  final DateTime at;
 }
 
 /// MIME / type dérivés des codecs (partagé desktop + Android).

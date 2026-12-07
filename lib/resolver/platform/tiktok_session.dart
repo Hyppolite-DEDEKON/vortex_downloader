@@ -8,6 +8,7 @@ import 'package:tiktok_scraper/tiktok_scraper.dart';
 
 import '../../downloads/platform_download_headers.dart';
 import '../../core/logging/vortex_logger.dart';
+import 'tiktok_oembed.dart';
 import '../../core/utils/file_name_utils.dart';
 import '../analyzed_resource.dart';
 import '../media_variant.dart';
@@ -57,7 +58,20 @@ class TiktokSession {
         .toList();
   }
 
-  static Future<TiktokSession> resolve(String pageUrl) async {
+  static final _resolveInflight = <String, Future<TiktokSession>>{};
+
+  static Future<TiktokSession> resolve(String pageUrl) {
+    final key = pageUrl.trim();
+    return _resolveInflight.putIfAbsent(key, () async {
+      try {
+        return await _resolveOnce(key);
+      } finally {
+        _resolveInflight.remove(key);
+      }
+    });
+  }
+
+  static Future<TiktokSession> _resolveOnce(String pageUrl) async {
     final jar = CookieJar();
     final dio = Dio(
       BaseOptions(
@@ -74,22 +88,28 @@ class TiktokSession {
     dio.interceptors.add(CookieManager(jar));
 
     VortexLog.resolve.fine('TikTok session : chargement page');
-    final pageRes = await dio.get<String>(
-      pageUrl,
-      options: Options(responseType: ResponseType.plain),
-    );
-    if (pageRes.statusCode != null && pageRes.statusCode! >= 400) {
-      throw TikTokException(
-        'Page TikTok inaccessible (${pageRes.statusCode}).',
-      );
+    if (_isVtShortLink(pageUrl)) {
+      final oembedId = await TiktokOembed.awemeId(pageUrl);
+      if (oembedId != null) {
+        VortexLog.resolve.info(
+          'TikTok oEmbed intent/scrape aweme=$oembedId pour $pageUrl',
+        );
+      }
     }
-    final finalPageUrl = pageRes.realUri.toString();
+    final loaded = await _loadTikTokPage(dio, pageUrl);
+    var finalPageUrl = loaded.finalUrl;
     if (finalPageUrl != pageUrl) {
       VortexLog.resolve.fine('TikTok redirection → $finalPageUrl');
     }
+    final awemeFromUrl = _awemeIdFromPageUrl(finalPageUrl);
+    if (awemeFromUrl != null) {
+      VortexLog.resolve.info(
+        'TikTok page finale aweme=$awemeFromUrl ($finalPageUrl)',
+      );
+    }
 
-    var html = pageRes.data ?? '';
-    var item = tryParseItemStruct(html);
+    var html = loaded.html;
+    var item = _itemStructMatchingPage(html, finalPageUrl);
 
     if (item == null && _isPhotoPageUrl(finalPageUrl)) {
       final canonical = _canonicalPageUrl(finalPageUrl);
@@ -104,7 +124,27 @@ class TiktokSession {
         ),
       );
       html = photoRes.data ?? html;
-      item = tryParseItemStruct(html);
+      item = _itemStructMatchingPage(html, finalPageUrl);
+    }
+
+    if (item != null && awemeFromUrl != null) {
+      final parsedId = item['id']?.toString();
+      if (parsedId != null && parsedId != awemeFromUrl) {
+        VortexLog.resolve.warning(
+          'TikTok : rechargement canonique (parse $parsedId ≠ URL $awemeFromUrl)',
+        );
+        final canonical = _canonicalVideoPageUrl(finalPageUrl);
+        final retry = await dio.get<String>(
+          canonical,
+          options: Options(
+            headers: PlatformDownloadHeaders.tiktok(pageReferer: canonical),
+            responseType: ResponseType.plain,
+          ),
+        );
+        html = retry.data ?? html;
+        finalPageUrl = retry.realUri.toString();
+        item = _itemStructMatchingPage(html, finalPageUrl);
+      }
     }
 
     if (item == null) {
@@ -252,6 +292,167 @@ class TiktokSession {
       cancelToken: cancelToken,
       onReceiveProgress: (r, t) => onProgress?.call(r, t > 0 ? t : null),
     );
+  }
+
+  static bool _isVtShortLink(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    return host == 'vt.tiktok.com' || host == 'vm.tiktok.com';
+  }
+
+  static String? _awemeIdFromPageUrl(String url) {
+    final segments =
+        Uri.tryParse(url)?.pathSegments.where((s) => s.isNotEmpty).toList() ??
+            [];
+    for (var i = 0; i < segments.length - 1; i++) {
+      if (segments[i] == 'video' || segments[i] == 'photo') {
+        final id = segments[i + 1];
+        if (RegExp(r'^\d{10,}$').hasMatch(id)) return id;
+      }
+    }
+    return null;
+  }
+
+  static String _canonicalVideoPageUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segments.length >= 3 && segments[1] == 'video') {
+      return Uri(
+        scheme: uri.scheme,
+        host: uri.host,
+        path: '/${segments[0]}/video/${segments[2]}',
+      ).toString();
+    }
+    return uri.replace(queryParameters: {}).toString();
+  }
+
+  static Future<({String finalUrl, String html})> _loadTikTokPage(
+    Dio dio,
+    String pageUrl,
+  ) async {
+    if (!_isVtShortLink(pageUrl)) {
+      final res = await dio.get<String>(
+        pageUrl,
+        options: Options(responseType: ResponseType.plain),
+      );
+      if (res.statusCode != null && res.statusCode! >= 400) {
+        throw TikTokException(
+          'Page TikTok inaccessible (${res.statusCode}).',
+        );
+      }
+      return (finalUrl: res.realUri.toString(), html: res.data ?? '');
+    }
+
+    VortexLog.resolve.info('TikTok : résolution lien court $pageUrl');
+    var current = pageUrl;
+    Response<String>? lastOk;
+    for (var hop = 0; hop < 12; hop++) {
+      final res = await dio.get<String>(
+        current,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: false,
+          validateStatus: (s) => s != null && s < 500,
+          headers: PlatformDownloadHeaders.tiktok(
+            pageReferer: hop == 0 ? current : 'https://www.tiktok.com/',
+          ),
+        ),
+      );
+      final code = res.statusCode ?? 0;
+      if (code >= 300 && code < 400) {
+        final loc = res.headers.value('location');
+        if (loc == null || loc.isEmpty) {
+          throw TikTokException('Redirection TikTok sans en-tête Location.');
+        }
+        current = Uri.parse(current).resolve(loc).toString();
+        VortexLog.resolve.info('TikTok court hop ${hop + 1} → $current');
+        continue;
+      }
+      if (code >= 200 && code < 300) {
+        lastOk = res;
+        current = res.realUri.toString();
+        break;
+      }
+      throw TikTokException('Page TikTok inaccessible ($code).');
+    }
+    if (lastOk == null) {
+      throw TikTokException('Redirection du lien court TikTok incomplète.');
+    }
+    return (finalUrl: current, html: lastOk.data ?? '');
+  }
+
+  static Map<String, dynamic>? _itemStructMatchingPage(
+    String html,
+    String pageUrl,
+  ) {
+    final wantId = _awemeIdFromPageUrl(pageUrl);
+    final primary = tryParseItemStruct(html);
+    if (wantId == null) return primary;
+    if (primary != null && primary['id']?.toString() == wantId) {
+      return primary;
+    }
+    final candidates = _collectItemStructs(html);
+    for (final c in candidates) {
+      if (c['id']?.toString() == wantId) {
+        VortexLog.resolve.info(
+          'TikTok : itemStruct corrigé pour aweme=$wantId',
+        );
+        return c;
+      }
+    }
+    if (primary != null) {
+      VortexLog.resolve.warning(
+        'TikTok : itemStruct ${primary['id']} ≠ aweme URL $wantId '
+        '(${candidates.length} candidat(s) dans la page)',
+      );
+    }
+    return primary;
+  }
+
+  static List<Map<String, dynamic>> _collectItemStructs(String html) {
+    final out = <Map<String, dynamic>>[];
+    final seen = <String>{};
+
+    void add(Map<String, dynamic>? s) {
+      if (s == null || s.isEmpty) return;
+      final id = s['id']?.toString();
+      if (id == null || id.isEmpty) return;
+      if (seen.add(id)) out.add(s);
+    }
+
+    void walk(Object? node, int depth) {
+      if (depth > 28) return;
+      if (node is Map<String, dynamic>) {
+        add(_itemStructFromDetail(node));
+        final direct = node['itemStruct'];
+        if (direct is Map<String, dynamic>) add(direct);
+        if (node['video'] is Map &&
+            node['author'] is Map &&
+            node['id'] != null) {
+          add(node);
+        }
+        for (final value in node.values) {
+          walk(value, depth + 1);
+        }
+      } else if (node is List) {
+        for (final value in node) {
+          walk(value, depth + 1);
+        }
+      }
+    }
+
+    for (final raw in [
+      _extractUniversalJson(html),
+      _extractApiDataJson(html) ?? _extractScriptJsonById(html, 'api-data'),
+    ]) {
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        walk(jsonDecode(raw), 0);
+      } catch (e, st) {
+        VortexLog.resolve.fine('TikTok scan itemStruct', e, st);
+      }
+    }
+    return out;
   }
 
   /// Extrait [itemStruct] sans lever (pour essais / rechargement page).
@@ -468,32 +669,73 @@ class TiktokSession {
     return null;
   }
 
+  static String _jsonStr(dynamic v, {String fallback = ''}) {
+    if (v == null) return fallback;
+    final s = v.toString().trim();
+    if (s.isEmpty || s == 'null') return fallback;
+    return s;
+  }
+
+  static int _jsonInt(dynamic v, {int fallback = 0}) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '') ?? fallback;
+  }
+
+  static String _coverFromVideo(Map<String, dynamic> videoData) {
+    for (final key in [
+      'cover',
+      'originCover',
+      'dynamicCover',
+      'zoomCover',
+    ]) {
+      final u = _jsonStr(videoData[key]);
+      if (u.startsWith('http')) return u;
+    }
+    return '';
+  }
+
+  static Map<String, dynamic> _authorJson(
+    Map<String, dynamic> authorData,
+    Map<String, dynamic>? authorStats,
+  ) {
+    final avatar = _jsonStr(
+      authorData['avatarLarger'] ??
+          authorData['avatarMedium'] ??
+          authorData['avatarThumb'],
+    );
+    return <String, dynamic>{
+      'id': _jsonStr(authorData['id'], fallback: '0'),
+      'username': _jsonStr(
+        authorData['uniqueId'] ?? authorData['nickname'],
+        fallback: 'tiktok',
+      ),
+      'name': _jsonStr(authorData['nickname'], fallback: 'TikTok'),
+      'avatar': avatar,
+      if (authorStats != null) ...authorStats,
+    };
+  }
+
   static TiktokVideo _videoFromItem(Map<String, dynamic> mainData) {
     final videoData = mainData['video'] as Map<String, dynamic>?;
     final authorData = mainData['author'] as Map<String, dynamic>?;
     final authorStats = mainData['authorStats'] as Map<String, dynamic>?;
-    if (videoData == null || authorData == null || authorStats == null) {
+    if (videoData == null || authorData == null) {
       throw TikTokException('Métadonnées TikTok incomplètes.');
     }
     final downloadUrls = _collectStreamUrls(videoData);
     return TiktokVideo.fromJson({
-      'id': mainData['id'].toString(),
-      'description': mainData['desc'].toString(),
-      'createTime': mainData['createTime'].toString(),
-      'height': videoData['height'],
-      'width': videoData['width'],
-      'duration': videoData['duration'],
-      'defaultResolution': videoData['ratio'],
-      'thumbnail': videoData['cover'].toString(),
+      'id': _jsonStr(mainData['id'], fallback: '0'),
+      'description': _jsonStr(mainData['desc']),
+      'createTime': _jsonStr(mainData['createTime']),
+      'height': _jsonInt(videoData['height']),
+      'width': _jsonInt(videoData['width']),
+      'duration': _jsonInt(videoData['duration']),
+      'defaultResolution': _jsonStr(videoData['ratio']),
+      'thumbnail': _coverFromVideo(videoData),
       'downloadUrls': downloadUrls,
-      'audioUrl': (mainData['music']?['playUrl']).toString(),
-      'author': <String, dynamic>{
-        'id': authorData['id'].toString(),
-        'username': authorData['uniqueId'].toString(),
-        'name': authorData['nickname'].toString(),
-        'avatar': authorData['avatarLarger'].toString(),
-        ...authorStats,
-      },
+      'audioUrl': _jsonStr(mainData['music']?['playUrl']),
+      'author': _authorJson(authorData, authorStats),
     });
   }
 
@@ -504,28 +746,22 @@ class TiktokSession {
   ) {
     final authorData = mainData['author'] as Map<String, dynamic>?;
     final authorStats = mainData['authorStats'] as Map<String, dynamic>?;
-    if (authorData == null || authorStats == null) {
+    if (authorData == null) {
       throw TikTokException('Métadonnées TikTok incomplètes.');
     }
     final thumb = imageUrls.isNotEmpty ? imageUrls.first : '';
     return TiktokVideo.fromJson({
-      'id': mainData['id'].toString(),
-      'description': mainData['desc'].toString(),
-      'createTime': mainData['createTime'].toString(),
+      'id': _jsonStr(mainData['id'], fallback: '0'),
+      'description': _jsonStr(mainData['desc']),
+      'createTime': _jsonStr(mainData['createTime']),
       'height': 0,
       'width': 0,
       'duration': 0,
       'defaultResolution': '',
       'thumbnail': thumb,
       'downloadUrls': <String>[],
-      'audioUrl': (mainData['music']?['playUrl']).toString(),
-      'author': <String, dynamic>{
-        'id': authorData['id'].toString(),
-        'username': authorData['uniqueId'].toString(),
-        'name': authorData['nickname'].toString(),
-        'avatar': authorData['avatarLarger'].toString(),
-        ...authorStats,
-      },
+      'audioUrl': _jsonStr(mainData['music']?['playUrl']),
+      'author': _authorJson(authorData, authorStats),
     });
   }
 

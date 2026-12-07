@@ -52,9 +52,12 @@ class SourceResolverChain {
   Future<List<MediaVariant>> listMediaVariants(Uri uri) =>
       VariantCatalog.list(uri, _locator);
 
-  Future<ResolveResult> resolve(Uri uri) async {
+  Future<ResolveResult> resolve(
+    Uri uri, {
+    bool quickExtract = false,
+  }) async {
     VortexLog.resolve.info('Analyse de $uri');
-    final ctx = ProbeContext(_dio);
+    final ctx = ProbeContext(_dio, quickExtract: quickExtract);
     String? lastUnsupportedMessage;
     final streaming = StreamingHosts.matches(uri.host);
     for (final r in _resolvers) {

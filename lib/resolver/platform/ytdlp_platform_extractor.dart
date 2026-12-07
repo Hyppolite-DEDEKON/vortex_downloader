@@ -17,9 +17,12 @@ class YtdlpPlatformExtractor {
       'Impossible de préparer yt-dlp sur cet appareil. '
       'Vérifiez la connexion internet ou indiquez un chemin yt-dlp dans Paramètres.';
 
-  Future<ResolveResult> resolve(String pageUrl) async {
+  Future<ResolveResult> resolve(
+    String pageUrl, {
+    bool quick = false,
+  }) async {
     if (ExtractorService.isPlatform) {
-      return ExtractorService.resolve(pageUrl);
+      return ExtractorService.resolve(pageUrl, quick: quick);
     }
 
     final bin = await _locator.binary();
@@ -123,15 +126,18 @@ class YtdlpPlatformExtractor {
     }
   }
 
-  Future<ResolveResult> resolveOrUnsupported(String pageUrl) async {
+  Future<ResolveResult> resolveOrUnsupported(
+    String pageUrl, {
+    bool quick = false,
+  }) async {
     if (ExtractorService.isPlatform) {
       if (!await ExtractorService.ensureReady()) {
         return const ResolveUnsupported('yt-dlp absent');
       }
-      return resolve(pageUrl);
+      return resolve(pageUrl, quick: quick);
     }
     final bin = await _locator.binary();
     if (bin == null) return const ResolveUnsupported('yt-dlp absent');
-    return resolve(pageUrl);
+    return resolve(pageUrl, quick: quick);
   }
 }

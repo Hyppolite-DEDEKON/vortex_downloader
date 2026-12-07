@@ -9,6 +9,8 @@ abstract final class VortexLog {
   static final download = Logger('vortex.download');
   static final ytdlp = Logger('vortex.ytdlp');
   static final app = Logger('vortex.app');
+  static final share = Logger('vortex.share');
+  static final clipboard = Logger('vortex.clipboard');
 
   static bool _initialized = false;
 
