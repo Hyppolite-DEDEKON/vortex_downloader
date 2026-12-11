@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../../core/logging/vortex_logger.dart';
 import '../../core/utils/file_name_utils.dart';
 import '../analyzed_resource.dart';
@@ -17,10 +19,34 @@ class YtdlpPlatformExtractor {
       'Impossible de préparer yt-dlp sur cet appareil. '
       'Vérifiez la connexion internet ou indiquez un chemin yt-dlp dans Paramètres.';
 
-  Future<ResolveResult> resolve(
-    String pageUrl, {
-    bool quick = false,
-  }) async {
+  /// yt-dlp n’existe que sur Android (plugin embarqué) et sur ordinateur.
+  /// Sur iOS (et le web), seuls les extracteurs intégrés fonctionnent.
+  static bool get isSupportedOnThisDevice =>
+      !kIsWeb &&
+      (Platform.isAndroid ||
+          Platform.isLinux ||
+          Platform.isMacOS ||
+          Platform.isWindows);
+
+  static String unsupportedOnDeviceMessage(String host) {
+    final site = host.toLowerCase().replaceFirst(RegExp(r'^(www|m|web)\.'), '');
+    final device = !kIsWeb && Platform.isIOS ? 'iPhone / iPad' : 'cet appareil';
+    return 'Les vidéos de $site ne sont pas encore prises en charge sur $device '
+        '(l’extracteur yt-dlp n’y est pas disponible). '
+        'YouTube, TikTok et les liens directs vers un fichier fonctionnent.';
+  }
+
+  /// Erreur yt-dlp signifiant « pas de vidéo ici » (photo, lien non géré),
+  /// par opposition à une vidéo existante mais inaccessible (connexion…).
+  static bool looksLikeNoVideo(String message) {
+    final m = message.toLowerCase();
+    return m.contains('no video') ||
+        m.contains('unsupported url') ||
+        m.contains('no media found') ||
+        m.contains('not a video');
+  }
+
+  Future<ResolveResult> resolve(String pageUrl, {bool quick = false}) async {
     if (ExtractorService.isPlatform) {
       return ExtractorService.resolve(pageUrl, quick: quick);
     }

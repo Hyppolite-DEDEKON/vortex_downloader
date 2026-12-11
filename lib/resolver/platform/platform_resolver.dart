@@ -1,6 +1,8 @@
 import '../../core/logging/vortex_logger.dart';
 import '../resolver_contract.dart';
+import '../../downloads/platform_download_headers.dart';
 import '../resolve_result.dart';
+import '../source_resolver.dart' show WebPageResolver;
 import 'streaming_hosts.dart';
 import 'tiktok_platform_extractor.dart';
 import 'youtube_platform_extractor.dart';
@@ -13,13 +15,22 @@ class PlatformResolver implements SourceResolver {
     YoutubePlatformExtractor? youtube,
     YtdlpPlatformExtractor? ytdlp,
     TiktokPlatformExtractor? tiktok,
-  })  : _youtube = youtube ?? YoutubePlatformExtractor(),
-        _ytdlp = ytdlp ?? YtdlpPlatformExtractor(ytdlpLocator),
-        _tiktok = tiktok ?? TiktokPlatformExtractor();
+    SourceResolver? pageFallback,
+    bool? ytdlpSupported,
+  }) : _youtube = youtube ?? YoutubePlatformExtractor(),
+       _ytdlp = ytdlp ?? YtdlpPlatformExtractor(ytdlpLocator),
+       _tiktok = tiktok ?? TiktokPlatformExtractor(),
+       _pageFallback =
+           pageFallback ??
+           WebPageResolver(headers: PlatformDownloadHeaders.browserPage()),
+       _ytdlpSupported =
+           ytdlpSupported ?? YtdlpPlatformExtractor.isSupportedOnThisDevice;
 
   final YoutubePlatformExtractor _youtube;
   final YtdlpPlatformExtractor _ytdlp;
   final TiktokPlatformExtractor _tiktok;
+  final SourceResolver _pageFallback;
+  final bool _ytdlpSupported;
 
   @override
   String get name => 'Platform';
@@ -58,16 +69,44 @@ class PlatformResolver implements SourceResolver {
           'Repli TikTok via yt-dlp (${tiktok is ResolveFailure ? tiktok.message : 'échec scraper'})',
         );
       }
-      return _ytdlp.resolve(url, quick: ctx.quickExtract);
+      return _viaYtdlpOrPage(uri, ctx);
     }
 
-    return const ResolveUnsupported('Pas d’extracteur plateforme pour cet hôte.');
+    return const ResolveUnsupported(
+      'Pas d’extracteur plateforme pour cet hôte.',
+    );
+  }
+
+  /// yt-dlp, puis repli sur le média déclaré par la page (og:image / og:video)
+  /// quand il n’y a pas de vidéo (photo Instagram / Facebook…) ou pas de yt-dlp
+  /// sur l’appareil (iOS).
+  Future<ResolveResult> _viaYtdlpOrPage(Uri uri, ProbeContext ctx) async {
+    ResolveResult? viaYtdlp;
+    if (_ytdlpSupported) {
+      viaYtdlp = await _ytdlp.resolve(uri.toString(), quick: ctx.quickExtract);
+      if (viaYtdlp is ResolveSuccess) return viaYtdlp;
+      final noVideo =
+          viaYtdlp is ResolveFailure &&
+          YtdlpPlatformExtractor.looksLikeNoVideo(viaYtdlp.message);
+      if (!noVideo) return viaYtdlp;
+    }
+
+    VortexLog.resolve.fine('Repli média de la page : ${uri.host}');
+    final page = await _pageFallback.resolve(uri, ctx);
+    if (page is ResolveSuccess) return page;
+
+    if (!_ytdlpSupported) {
+      return ResolveFailure(
+        YtdlpPlatformExtractor.unsupportedOnDeviceMessage(uri.host),
+      );
+    }
+    return viaYtdlp!;
   }
 }
 
 class YtdlpResolver implements SourceResolver {
   YtdlpResolver(YtdlpLocator locator)
-      : _ytdlp = YtdlpPlatformExtractor(locator);
+    : _ytdlp = YtdlpPlatformExtractor(locator);
 
   final YtdlpPlatformExtractor _ytdlp;
 
@@ -76,9 +115,6 @@ class YtdlpResolver implements SourceResolver {
 
   @override
   Future<ResolveResult> resolve(Uri uri, ProbeContext ctx) async {
-    return _ytdlp.resolveOrUnsupported(
-      uri.toString(),
-      quick: ctx.quickExtract,
-    );
+    return _ytdlp.resolveOrUnsupported(uri.toString(), quick: ctx.quickExtract);
   }
 }

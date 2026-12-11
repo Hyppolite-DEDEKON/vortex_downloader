@@ -4,14 +4,20 @@ abstract final class PlatformDownloadHeaders {
       'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
+  /// En-têtes « navigateur » pour lire une page de réseau social (balises og:*).
+  static Map<String, String> browserPage() => const {
+    'User-Agent': _browserUa,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+  };
+
   static Map<String, String> tiktok({required String pageReferer}) => {
-        'User-Agent': _browserUa,
-        'Referer': pageReferer,
-        'Origin': 'https://www.tiktok.com',
-        'Accept':
-            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-      };
+    'User-Agent': _browserUa,
+    'Referer': pageReferer,
+    'Origin': 'https://www.tiktok.com',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+  };
 
   static Map<String, String>? forSource({
     required String sourceUrl,
@@ -24,8 +30,11 @@ abstract final class PlatformDownloadHeaders {
     final tiktokCdn = mediaHost != null && _isTiktokCdnHost(mediaHost);
     if (!tiktokSource && !tiktokCdn) return null;
 
-    final referer = pageReferer ??
-        (tiktokSource ? _canonicalReferer(sourceUrl) : 'https://www.tiktok.com/');
+    final referer =
+        pageReferer ??
+        (tiktokSource
+            ? _canonicalReferer(sourceUrl)
+            : 'https://www.tiktok.com/');
     return tiktok(pageReferer: referer);
   }
 
