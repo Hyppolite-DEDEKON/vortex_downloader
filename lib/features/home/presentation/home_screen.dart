@@ -129,6 +129,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             'variantes=${success.choices.length} '
             'fusion=${success.resource.downloadHeaders?['x-vortex-ytdlp-merge'] == '1'}',
           );
+          if (success.bundle.isNotEmpty) {
+            VortexLog.app.info(
+              'Téléchargement : lot de ${success.bundle.length} fichier(s)',
+            );
+            await _startDownloads(url, [
+              for (final r in success.bundle) DownloadSelection(resource: r),
+            ]);
+            return;
+          }
           final settings = ref.read(settingsProvider);
           final choices = success.choices;
           var selections = [

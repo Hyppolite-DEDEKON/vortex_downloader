@@ -11,6 +11,15 @@ abstract final class PlatformDownloadHeaders {
     'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
   };
 
+  /// En-têtes « robot d’aperçu de liens » : Instagram / Facebook ne servent
+  /// les balises og:* (og:image d’un post photo) qu’à ce type de client.
+  static Map<String, String> crawlerPage() => const {
+    'User-Agent':
+        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+  };
+
   static Map<String, String> tiktok({required String pageReferer}) => {
     'User-Agent': _browserUa,
     'Referer': pageReferer,

@@ -3,6 +3,7 @@ import '../resolver_contract.dart';
 import '../../downloads/platform_download_headers.dart';
 import '../resolve_result.dart';
 import '../source_resolver.dart' show WebPageResolver;
+import 'instagram_carousel_extractor.dart';
 import 'streaming_hosts.dart';
 import 'tiktok_platform_extractor.dart';
 import 'youtube_platform_extractor.dart';
@@ -15,21 +16,29 @@ class PlatformResolver implements SourceResolver {
     YoutubePlatformExtractor? youtube,
     YtdlpPlatformExtractor? ytdlp,
     TiktokPlatformExtractor? tiktok,
+    InstagramCarouselExtractor? instagramCarousel,
     SourceResolver? pageFallback,
     bool? ytdlpSupported,
   }) : _youtube = youtube ?? YoutubePlatformExtractor(),
        _ytdlp = ytdlp ?? YtdlpPlatformExtractor(ytdlpLocator),
        _tiktok = tiktok ?? TiktokPlatformExtractor(),
-       _pageFallback =
-           pageFallback ??
-           WebPageResolver(headers: PlatformDownloadHeaders.browserPage()),
+       _instagramCarousel =
+           instagramCarousel ?? InstagramCarouselExtractor(ytdlpLocator),
+       _pageFallbacks = pageFallback != null
+           ? [pageFallback]
+           : [
+               WebPageResolver(headers: PlatformDownloadHeaders.browserPage()),
+               // Instagram / Facebook : og:image réservé aux robots d’aperçu.
+               WebPageResolver(headers: PlatformDownloadHeaders.crawlerPage()),
+             ],
        _ytdlpSupported =
            ytdlpSupported ?? YtdlpPlatformExtractor.isSupportedOnThisDevice;
 
   final YoutubePlatformExtractor _youtube;
   final YtdlpPlatformExtractor _ytdlp;
   final TiktokPlatformExtractor _tiktok;
-  final SourceResolver _pageFallback;
+  final InstagramCarouselExtractor _instagramCarousel;
+  final List<SourceResolver> _pageFallbacks;
   final bool _ytdlpSupported;
 
   @override
@@ -89,11 +98,27 @@ class PlatformResolver implements SourceResolver {
           viaYtdlp is ResolveFailure &&
           YtdlpPlatformExtractor.looksLikeNoVideo(viaYtdlp.message);
       if (!noVideo) return viaYtdlp;
+
+      // Photo / carrousel Instagram : toutes les images en pleine résolution.
+      if (InstagramCarouselExtractor.matchesHost(uri.host)) {
+        final carousel = await _instagramCarousel.resolve(uri.toString());
+        if (carousel is ResolveSuccess) return carousel;
+      }
     }
 
     VortexLog.resolve.fine('Repli média de la page : ${uri.host}');
-    final page = await _pageFallback.resolve(uri, ctx);
-    if (page is ResolveSuccess) return page;
+    for (final (i, fallback) in _pageFallbacks.indexed) {
+      final page = await fallback.resolve(uri, ctx);
+      if (page is ResolveSuccess) return page;
+      VortexLog.resolve.fine(
+        'Repli page ${i + 1}/${_pageFallbacks.length} sans média : '
+        '${switch (page) {
+          ResolveFailure(:final message) => message,
+          ResolveUnsupported(:final message) => message,
+          ResolveSuccess() => '',
+        }}',
+      );
+    }
 
     if (!_ytdlpSupported) {
       return ResolveFailure(
