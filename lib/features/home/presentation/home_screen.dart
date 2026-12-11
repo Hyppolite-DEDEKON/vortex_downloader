@@ -9,6 +9,7 @@ import '../../../core/logging/vortex_logger.dart';
 import '../../../core/utils/url_security.dart';
 import '../../../features/downloads/domain/download_selection.dart';
 import '../../../downloads/extractor_download_headers.dart';
+import '../../../resolver/analyzed_resource.dart';
 import '../../../resolver/link_prefetch.dart';
 import '../../../resolver/resolve_result.dart';
 import 'quality_picker_sheet.dart';
@@ -128,6 +129,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             'variantes=${success.choices.length} '
             'fusion=${success.resource.downloadHeaders?['x-vortex-ytdlp-merge'] == '1'}',
           );
+          if (success.bundle.isNotEmpty) {
+            VortexLog.app.info(
+              'Téléchargement : lot de ${success.bundle.length} fichier(s)',
+            );
+            await _startDownloads(url, [
+              for (final r in success.bundle) DownloadSelection(resource: r),
+            ]);
+            return;
+          }
           final settings = ref.read(settingsProvider);
           final choices = success.choices;
           var selections = [
@@ -145,7 +155,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             if (!mounted) return;
             if (picked == null) return;
             selections = picked.selections;
-          } else if (choices.length == 1) {
+          } else if (choices.length == 1 &&
+              !_wouldDropVideo(success.resource, choices.first.resource)) {
             selections = [
               DownloadSelection(resource: choices.first.resource),
             ];
@@ -209,6 +220,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       _toast('${selections.length} téléchargements lancés');
     }
   }
+
+  /// Ne pas remplacer une vidéo par un choix unique audio seul.
+  bool _wouldDropVideo(AnalyzedResource primary, AnalyzedResource choice) =>
+      primary.contentKind == ContentKind.video &&
+      choice.contentKind != ContentKind.video;
 
   void _toast(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));

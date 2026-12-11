@@ -17,6 +17,7 @@ import 'analyzed_resource.dart';
 import 'platform/platform_resolver.dart';
 import 'platform/streaming_hosts.dart';
 import 'platform/ytdlp_locator.dart';
+import 'platform/ytdlp_platform_extractor.dart';
 import 'resolve_result.dart';
 import 'media_variant.dart';
 import 'resolver_contract.dart';
@@ -81,6 +82,12 @@ class SourceResolverChain {
           lastUnsupportedMessage = message;
           continue;
       }
+    }
+    if (!YtdlpPlatformExtractor.isSupportedOnThisDevice) {
+      final msg = lastUnsupportedMessage ??
+          YtdlpPlatformExtractor.unsupportedOnDeviceMessage(uri.host);
+      VortexLog.resolve.warning('Échec final (sans yt-dlp) : $msg');
+      return ResolveFailure(msg);
     }
     final hasYtdlp = await _locator.binary() != null;
     if (!hasYtdlp) {
@@ -195,6 +202,11 @@ class _Probe {
 }
 
 class WebPageResolver implements SourceResolver {
+  WebPageResolver({this.headers});
+
+  /// En-têtes de la requête de page (ex. navigateur pour les réseaux sociaux).
+  final Map<String, String>? headers;
+
   @override
   String get name => 'WebPage';
 
@@ -207,6 +219,7 @@ class WebPageResolver implements SourceResolver {
         options: Options(
           followRedirects: true,
           validateStatus: (s) => s != null && s < 600,
+          headers: headers,
         ),
       );
       if (res.statusCode != null && res.statusCode! >= 400) {

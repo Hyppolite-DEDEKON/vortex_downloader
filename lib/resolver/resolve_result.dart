@@ -7,9 +7,17 @@ sealed class ResolveResult {
 }
 
 final class ResolveSuccess extends ResolveResult {
-  const ResolveSuccess(this.resource, {this.variants = const []});
+  const ResolveSuccess(
+    this.resource, {
+    this.variants = const [],
+    this.bundle = const [],
+  });
 
   final AnalyzedResource resource;
+
+  /// Fichiers à télécharger ensemble (carrousel photo…). Vide = un seul
+  /// fichier, [resource] ; sinon [resource] est le premier élément.
+  final List<AnalyzedResource> bundle;
 
   /// Formats disponibles (vide = uniquement [resource]).
   final List<MediaVariant> variants;

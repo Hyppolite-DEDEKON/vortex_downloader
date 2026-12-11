@@ -1,11 +1,15 @@
 import 'package:extractor/extractor.dart';
 
+/// Contenu d’un format yt-dlp, déduit de ses codecs.
+enum YtdlpTrackKind { muxed, videoOnly, audioOnly, none }
+
 /// Sélection des formats yt-dlp (vidéo + audio dans le même fichier).
 abstract final class YtdlpFormatPick {
   /// Fusion DASH — pas de repli sur `best` vidéo seule (sinon fichier sans son).
   static const mergedFormatSelector = 'bv*+ba/b[acodec!=none][vcodec!=none]';
 
-  static const mergedFormatSelectorCompat = 'bestvideo+bestaudio/b[acodec!=none][vcodec!=none]';
+  static const mergedFormatSelectorCompat =
+      'bestvideo+bestaudio/b[acodec!=none][vcodec!=none]';
 
   /// Meta/Facebook : flux DASH séparés (sans filtre `ext=` trop strict).
   static const facebookMergedFormatSelector =
@@ -27,8 +31,8 @@ abstract final class YtdlpFormatPick {
 
   /// Options yt-dlp pour forcer le mux en MP4 (via FFmpeg embarqué).
   static Map<String?, String?> get mergeDownloadOptions => {
-        '--merge-output-format': 'mp4',
-      };
+    '--merge-output-format': 'mp4',
+  };
 
   /// Fusion DASH plafonnée à [maxHeight] (YouTube HD, etc.).
   static String formatMergeMaxHeight(int maxHeight) =>
@@ -164,6 +168,51 @@ abstract final class YtdlpFormatPick {
     return '${bestVideo.formatId}+${bestAudio.formatId}';
   }
 
+  static const _videoExts = {'mp4', 'm4v', 'webm', 'mov', 'mkv', 'flv', '3gp'};
+  static const _audioExts = {
+    'm4a',
+    'mp3',
+    'aac',
+    'opus',
+    'ogg',
+    'oga',
+    'wav',
+    'flac',
+  };
+
+  /// Classe un format selon la convention yt-dlp : `'none'` = piste absente,
+  /// codec vide / null = inconnu (yt-dlp le suppose alors présent).
+  ///
+  /// Facebook renvoie ses fichiers progressifs `sd` / `hd` (vidéo + son) sans
+  /// aucun codec : ils doivent être vus comme vidéo complète, pas ignorés.
+  static YtdlpTrackKind classify({
+    String? vcodec,
+    String? acodec,
+    String? ext,
+  }) {
+    final v = _codecState(vcodec);
+    final a = _codecState(acodec);
+    if (v == _Codec.absent && a == _Codec.absent) return YtdlpTrackKind.none;
+    if (v == _Codec.absent) return YtdlpTrackKind.audioOnly;
+    if (a == _Codec.absent) return YtdlpTrackKind.videoOnly;
+    if (v == _Codec.present) return YtdlpTrackKind.muxed;
+    // Vidéo inconnue : on s’appuie sur l’extension.
+    final e = (ext ?? '').replaceAll('.', '').toLowerCase();
+    if (_audioExts.contains(e)) return YtdlpTrackKind.audioOnly;
+    if (a == _Codec.present && e.isEmpty) return YtdlpTrackKind.audioOnly;
+    if (_videoExts.contains(e)) return YtdlpTrackKind.muxed;
+    return YtdlpTrackKind.none;
+  }
+
+  static _Codec _codecState(String? codec) {
+    final c = codec?.trim().toLowerCase();
+    if (c == null || c.isEmpty || c == 'null') return _Codec.unknown;
+    if (c == 'none') return _Codec.absent;
+    return _Codec.present;
+  }
+
   static bool _hasTrack(String? codec) =>
       codec != null && codec.isNotEmpty && codec != 'none';
 }
+
+enum _Codec { present, absent, unknown }
